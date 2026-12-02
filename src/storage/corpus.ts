@@ -7,6 +7,14 @@ import type { Candidate } from "../publication/groups.js";
 import type { MemberUse } from "../publication/lineage.js";
 import type { CorpusRow, Manifest, Plan } from "../publication/plan.js";
 import type { Partition } from "../publication/split.js";
+import type {
+  AuditScope,
+  CampaignRecord,
+  ChannelCap,
+  IntakeRecord,
+  RoundRecord,
+  SelectionRecord,
+} from "../audit/model.js";
 import { initialize } from "./schema.js";
 
 interface QuestionRow {
@@ -355,4 +363,412 @@ export class Corpus {
       id, partition,
     ).map((row) => decode<CorpusRow>(row.document));
   }
+
+  /* ------------------------------- 晚场分类器复审 ------------------------------- */
+
+  addAuditScope(document: AuditScope, createdBy: string, createdAt: string): void {
+    this.run("INSERT INTO audit_scopes VALUES (?, ?, ?, ?)",
+      document.id, JSON.stringify(document), createdBy, createdAt);
+  }
+
+  auditScope(id: string): AuditScope | undefined {
+    const row = this.one<{ document: string }>("SELECT document FROM audit_scopes WHERE id = ?", id);
+    return row ? decode<AuditScope>(row.document) : undefined;
+  }
+
+  auditScopes(after: string, limit: number): AuditScope[] {
+    return this.all<{ document: string }>(
+      "SELECT document FROM audit_scopes WHERE id > ? ORDER BY id LIMIT ?", after, limit,
+    ).map((row) => decode<AuditScope>(row.document));
+  }
+
+  auditCapByKey(channel: string, taxonomy: string | null): ChannelCap | undefined {
+    const row = this.one<{ document: string }>(
+      "SELECT document FROM audit_caps WHERE channel = ? AND taxonomy IS ?", channel, taxonomy,
+    );
+    return row ? decode<ChannelCap>(row.document) : undefined;
+  }
+
+  auditCaps(): ChannelCap[] {
+    return this.all<{ document: string }>("SELECT document FROM audit_caps ORDER BY channel, taxonomy")
+      .map((row) => decode<ChannelCap>(row.document));
+  }
+
+  upsertAuditCap(cap: ChannelCap): void {
+    this.run(
+      `INSERT INTO audit_caps (id, channel, taxonomy, max_error_rate, confidence, document, actor, registered_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, taxonomy = excluded.taxonomy,
+         max_error_rate = excluded.max_error_rate, confidence = excluded.confidence,
+         document = excluded.document, actor = excluded.actor, registered_at = excluded.registered_at`,
+      cap.id, cap.channel, cap.taxonomy, cap.maxErrorRate, cap.confidence,
+      JSON.stringify(cap), cap.actor, cap.registeredAt,
+    );
+  }
+
+  addAuditIntake(intake: IntakeRecord): void {
+    this.run(
+      `INSERT INTO audit_intakes (id, source_ref, shift, channel, batch, family, taxonomy, phrasing_key,
+        question_id, document, created_by, received_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      intake.id, intake.sourceRef, intake.shift, intake.channel, intake.batch, intake.family,
+      intake.taxonomy, intake.phrasingKey, intake.questionId, JSON.stringify(intake),
+      intake.createdBy, intake.receivedAt,
+    );
+  }
+
+  auditIntake(id: string): IntakeRecord | undefined {
+    const row = this.one<{ document: string }>("SELECT document FROM audit_intakes WHERE id = ?", id);
+    return row ? decode<IntakeRecord>(row.document) : undefined;
+  }
+
+  auditIntakeBySourceRef(sourceRef: string): IntakeRecord | undefined {
+    const row = this.one<{ document: string }>(
+      "SELECT document FROM audit_intakes WHERE source_ref = ?", sourceRef,
+    );
+    return row ? decode<IntakeRecord>(row.document) : undefined;
+  }
+
+  allAuditIntakes(): IntakeRecord[] {
+    return this.all<{ document: string }>("SELECT document FROM audit_intakes ORDER BY id")
+      .map((row) => decode<IntakeRecord>(row.document));
+  }
+
+  auditIntakesPage(options: {
+    after: string; limit: number; shift?: string; channel?: string; batch?: string; phrasingKey?: string;
+  }): IntakeRecord[] {
+    const where: string[] = [];
+    const values: SQLInputValue[] = [];
+    if (options.after) {
+      where.push("id > ?");
+      values.push(options.after);
+    }
+    for (const [column, value] of [
+      ["shift", options.shift], ["channel", options.channel], ["batch", options.batch], ["phrasing_key", options.phrasingKey],
+    ] as const) {
+      if (value !== undefined) {
+        where.push(`${column} = ?`);
+        values.push(value);
+      }
+    }
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    values.push(options.limit);
+    return this.all<{ document: string }>(
+      `SELECT document FROM audit_intakes ${clause} ORDER BY id LIMIT ?`, ...values,
+    ).map((row) => decode<IntakeRecord>(row.document));
+  }
+
+  addAuditRound(round: RoundRecord): void {
+    this.run(
+      "INSERT INTO audit_rounds VALUES (?, ?, ?, ?, ?, ?, ?)",
+      round.id, round.scopeId, round.shift, JSON.stringify(round), round.status,
+      round.createdBy, round.createdAt,
+    );
+  }
+
+  auditRound(id: string): RoundRecord | undefined {
+    const row = this.one<{ document: string }>("SELECT document FROM audit_rounds WHERE id = ?", id);
+    return row ? decode<RoundRecord>(row.document) : undefined;
+  }
+
+  auditRounds(after: string, limit: number, scopeId?: string): RoundRecord[] {
+    const rows = scopeId
+      ? this.all<{ document: string }>(
+        "SELECT document FROM audit_rounds WHERE id > ? AND scope_id = ? ORDER BY id LIMIT ?", after, scopeId, limit,
+      )
+      : this.all<{ document: string }>(
+        "SELECT document FROM audit_rounds WHERE id > ? ORDER BY id LIMIT ?", after, limit,
+      );
+    return rows.map((row) => decode<RoundRecord>(row.document));
+  }
+
+  updateAuditRoundDocument(round: RoundRecord): void {
+    this.run("UPDATE audit_rounds SET document = ? WHERE id = ?", JSON.stringify(round), round.id);
+  }
+
+  addAuditCampaign(document: CampaignRecord, status: string, actor: string, at: string): void {
+    this.run("INSERT INTO audit_campaigns VALUES (?, ?, ?, ?, ?)",
+      document.id, JSON.stringify(document), status, actor, at);
+  }
+
+  auditCampaign(id: string): CampaignRecord | undefined {
+    const row = this.one<{ document: string }>("SELECT document FROM audit_campaigns WHERE id = ?", id);
+    return row ? decode<CampaignRecord>(row.document) : undefined;
+  }
+
+  auditCampaigns(after: string, limit: number): CampaignRecord[] {
+    return this.all<{ document: string }>(
+      "SELECT document FROM audit_campaigns WHERE id > ? ORDER BY id LIMIT ?", after, limit,
+    ).map((row) => decode<CampaignRecord>(row.document));
+  }
+
+  addAuditSelection(selection: SelectionRecord): void {
+    this.run(
+      `INSERT INTO audit_selections (id, purpose, round_id, campaign_id, scope_id, intake_id, phrasing_key,
+        channel, range_id, stratum, draw_rank, probability, credential, matched_signals, status,
+        disposition_reason, replaces, replaced_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      selection.id, selection.purpose, selection.roundId, selection.campaignId, selection.scopeId,
+      selection.intakeId, selection.phrasingKey, selection.channel, selection.rangeId, selection.stratum,
+      selection.drawRank, selection.probability, JSON.stringify(selection.credential),
+      JSON.stringify(selection.matchedSignals), selection.status, selection.dispositionReason,
+      selection.replaces, selection.replacedBy, selection.createdAt,
+    );
+  }
+
+  auditSelection(id: string): SelectionRecord | undefined {
+    const row = this.one<SelectionRow>("SELECT * FROM audit_selections WHERE id = ?", id);
+    return row ? selectionOf(row) : undefined;
+  }
+
+  auditSelectionsForRound(roundId: string): SelectionRecord[] {
+    return this.all<SelectionRow>(
+      "SELECT * FROM audit_selections WHERE round_id = ? ORDER BY draw_rank, id", roundId,
+    ).map(selectionOf);
+  }
+
+  auditSelectionsForCampaign(campaignId: string): SelectionRecord[] {
+    return this.all<SelectionRow>(
+      "SELECT * FROM audit_selections WHERE campaign_id = ? ORDER BY draw_rank, id", campaignId,
+    ).map(selectionOf);
+  }
+
+  auditSelectionsForIntake(intakeId: string): SelectionRecord[] {
+    return this.all<SelectionRow>(
+      "SELECT * FROM audit_selections WHERE intake_id = ? ORDER BY created_at, id", intakeId,
+    ).map(selectionOf);
+  }
+
+  updateAuditSelection(id: string, patch: {
+    status?: SelectionRecord["status"];
+    dispositionReason?: string | null;
+    replaces?: string | null;
+    replacedBy?: string | null;
+  }): void {
+    const current = this.auditSelection(id);
+    if (!current) {
+      return;
+    }
+    const next = {
+      ...current,
+      status: patch.status ?? current.status,
+      dispositionReason: patch.dispositionReason === undefined ? current.dispositionReason : patch.dispositionReason,
+      replaces: patch.replaces === undefined ? current.replaces : patch.replaces,
+      replacedBy: patch.replacedBy === undefined ? current.replacedBy : patch.replacedBy,
+    };
+    this.run(
+      `UPDATE audit_selections SET status = ?, disposition_reason = ?, replaces = ?, replaced_by = ? WHERE id = ?`,
+      next.status, next.dispositionReason, next.replaces, next.replacedBy, id,
+    );
+  }
+
+  upsertAuditReview(review: AuditReviewRow): void {
+    this.run(
+      `INSERT INTO audit_reviews (intake, question, revision, status, verdict, human_intent, label_document,
+        hold_reason, seat1_actor, seat2_actor, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(intake) DO UPDATE SET question = excluded.question, revision = excluded.revision,
+         status = excluded.status, verdict = excluded.verdict, human_intent = excluded.human_intent,
+         label_document = excluded.label_document, hold_reason = excluded.hold_reason,
+         seat1_actor = excluded.seat1_actor, seat2_actor = excluded.seat2_actor, updated_at = excluded.updated_at`,
+      review.intake, review.question, review.revision, review.status, review.verdict, review.humanIntent,
+      review.labelDocument, review.holdReason, review.seat1Actor, review.seat2Actor, review.updatedAt,
+    );
+  }
+
+  auditReview(intakeId: string): AuditReviewRow | undefined {
+    const row = this.one<ReviewRow>("SELECT * FROM audit_reviews WHERE intake = ?", intakeId);
+    return row ? reviewOf(row) : undefined;
+  }
+
+  auditReviews(): AuditReviewRow[] {
+    return this.all<ReviewRow>("SELECT * FROM audit_reviews ORDER BY updated_at, intake").map(reviewOf);
+  }
+
+  addAuditEvent(event: AuditEventRow): void {
+    this.run("INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?)",
+      event.id, event.intake, event.kind, event.actor, event.detail, event.at);
+  }
+
+  auditEvents(intakeId: string): AuditEventRow[] {
+    return this.all<AuditEventRow>(
+      "SELECT * FROM audit_events WHERE intake = ? ORDER BY at, id", intakeId,
+    );
+  }
+
+  addAuditCorrection(correction: AuditCorrectionRow): void {
+    this.run("INSERT INTO audit_corrections VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      correction.id, correction.intakeId, correction.phrasingKey, correction.family,
+      correction.channel, correction.actor, correction.note, correction.at);
+  }
+
+  auditCorrectedKeys(): string[] {
+    return this.all<{ phrasing_key: string }>(
+      "SELECT DISTINCT phrasing_key AS phrasing_key FROM audit_corrections",
+    ).map((row) => row.phrasing_key);
+  }
+
+  auditCorrectionsForKey(key: string): AuditCorrectionRow[] {
+    return this.all<CorrectionRow>(
+      "SELECT * FROM audit_corrections WHERE phrasing_key = ? ORDER BY at, id", key,
+    ).map(correctionOf);
+  }
+
+  addAuditBackfill(document: unknown, actor: string, at: string): void {
+    const backfill = document as { id: string };
+    this.run("INSERT INTO audit_backfills VALUES (?, ?, ?, ?)", backfill.id, JSON.stringify(document), actor, at);
+  }
+
+  auditBackfill(id: string): { document: string } | undefined {
+    return this.one<{ document: string }>("SELECT document FROM audit_backfills WHERE id = ?", id);
+  }
+
+  auditBackfills(after: string, limit: number): { document: string }[] {
+    return this.all<{ document: string }>(
+      "SELECT document FROM audit_backfills WHERE id > ? ORDER BY id LIMIT ?", after, limit,
+    );
+  }
+
+  addAuditBackfillItem(backfill: string, intake: string, question: string, revision: number, fingerprint: string): void {
+    this.run("INSERT INTO audit_backfill_items VALUES (?, ?, ?, ?, ?)",
+      backfill, intake, question, revision, fingerprint);
+  }
+
+  auditBackfilledIntakes(): Set<string> {
+    return new Set(this.all<{ intake: string }>("SELECT DISTINCT intake FROM audit_backfill_items").map((row) => row.intake));
+  }
+}
+
+export interface AuditReviewRow {
+  intake: string;
+  question: string;
+  revision: number;
+  status: "open" | "awaiting_second" | "disputed" | "settled" | "displaced";
+  verdict: "correct" | "misclassified" | null;
+  humanIntent: string | null;
+  labelDocument: string | null;
+  holdReason: "lost_contact" | "dropout" | "reassigned" | null;
+  seat1Actor: string | null;
+  seat2Actor: string | null;
+  updatedAt: string;
+}
+
+interface ReviewRow {
+  intake: string;
+  question: string;
+  revision: number;
+  status: AuditReviewRow["status"];
+  verdict: AuditReviewRow["verdict"];
+  human_intent: string | null;
+  label_document: string | null;
+  hold_reason: AuditReviewRow["holdReason"];
+  seat1_actor: string | null;
+  seat2_actor: string | null;
+  updated_at: string;
+}
+
+function reviewOf(row: ReviewRow): AuditReviewRow {
+  return {
+    intake: row.intake,
+    question: row.question,
+    revision: row.revision,
+    status: row.status,
+    verdict: row.verdict,
+    humanIntent: row.human_intent,
+    labelDocument: row.label_document,
+    holdReason: row.hold_reason,
+    seat1Actor: row.seat1_actor,
+    seat2Actor: row.seat2_actor,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface AuditEventRow {
+  id: string;
+  intake: string;
+  kind: string;
+  actor: string;
+  detail: string;
+  at: string;
+}
+
+export interface AuditCorrectionRow {
+  id: string;
+  intakeId: string;
+  phrasingKey: string;
+  family: string;
+  channel: string;
+  actor: string;
+  note: string;
+  at: string;
+}
+
+interface CorrectionRow {
+  id: string;
+  intake_id: string;
+  phrasing_key: string;
+  family: string;
+  channel: string;
+  actor: string;
+  note: string;
+  at: string;
+}
+
+function correctionOf(row: CorrectionRow): AuditCorrectionRow {
+  return {
+    id: row.id,
+    intakeId: row.intake_id,
+    phrasingKey: row.phrasing_key,
+    family: row.family,
+    channel: row.channel,
+    actor: row.actor,
+    note: row.note,
+    at: row.at,
+  };
+}
+
+interface SelectionRow {
+  id: string;
+  purpose: SelectionRecord["purpose"];
+  round_id: string | null;
+  campaign_id: string | null;
+  scope_id: string | null;
+  intake_id: string;
+  phrasing_key: string;
+  channel: SelectionRecord["channel"];
+  range_id: string | null;
+  stratum: string;
+  draw_rank: number;
+  probability: number;
+  credential: string;
+  matched_signals: string;
+  status: SelectionRecord["status"];
+  disposition_reason: string | null;
+  replaces: string | null;
+  replaced_by: string | null;
+  created_at: string;
+}
+
+function selectionOf(row: SelectionRow): SelectionRecord {
+  return {
+    id: row.id,
+    purpose: row.purpose,
+    roundId: row.round_id,
+    campaignId: row.campaign_id,
+    scopeId: row.scope_id,
+    intakeId: row.intake_id,
+    phrasingKey: row.phrasing_key,
+    channel: row.channel,
+    rangeId: row.range_id,
+    stratum: row.stratum,
+    drawRank: row.draw_rank,
+    probability: row.probability,
+    credential: decode(row.credential),
+    matchedSignals: decode<string[]>(row.matched_signals),
+    status: row.status,
+    dispositionReason: row.disposition_reason,
+    replaces: row.replaces,
+    replacedBy: row.replaced_by,
+    createdAt: row.created_at,
+  };
 }

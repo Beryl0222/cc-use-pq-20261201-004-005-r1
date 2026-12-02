@@ -28,6 +28,8 @@ export const accounts = {
   judge: { id: "judge", role: "adjudicator", key: randomUUID() },
   publisher: { id: "publisher", role: "publisher", key: randomUUID() },
   reader: { id: "reader", role: "reader", key: randomUUID() },
+  dispatch: { id: "dispatch", role: "dispatcher", key: randomUUID() },
+  boss: { id: "boss", role: "supervisor", key: randomUUID() },
 };
 export type Who = keyof typeof accounts;
 

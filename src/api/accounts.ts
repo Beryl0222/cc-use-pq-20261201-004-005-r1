@@ -30,6 +30,10 @@ export class Accounts {
     this.entries = parsed;
   }
 
+  actor(id: string): Actor | undefined {
+    return this.entries.find((entry) => entry.actor.id === id)?.actor;
+  }
+
   authenticate(header: string | undefined, allowed: readonly Actor["role"][]): Actor {
     const key = header?.match(/^Bearer ([A-Za-z0-9._~-]{24,160})$/i)?.[1];
     if (key) {
